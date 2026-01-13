@@ -1,0 +1,82 @@
+DECLARE
+    -- Workspace name (change as needed)
+    l_workspace_name      VARCHAR2(255) := 'PROGRAMMER';
+
+    -- Workspace security group id
+    l_security_group_id   NUMBER;
+
+    -- Temporary blob for the ZIP file
+    l_zip_blob            BLOB;
+
+    -- Export files container for each app
+    l_export_files        apex_t_export_files;
+
+    -- Temp blob for each exported file content
+    l_temp_blob           BLOB;
+
+    -- Clean workspace display name for ZIP base folder
+    l_workspace_label     VARCHAR2(255);
+
+    -- Final ZIP file name with timestamp
+    l_final_zip_name      VARCHAR2(255);
+
+    -- Timestamp string for uniqueness
+    l_timestamp_str       VARCHAR2(30) := TO_CHAR(SYSDATE, 'YYYYMMDD_HH24MISS');
+BEGIN
+    -- Set APEX security group context
+    l_security_group_id := apex_util.find_security_group_id(p_workspace => l_workspace_name);
+    apex_util.set_security_group_id(p_security_group_id => l_security_group_id);
+
+    -- Create temporary blob for ZIP archive
+    dbms_lob.createtemporary(l_zip_blob, TRUE);
+
+    -- Get workspace display name once, cleaned up for folder name
+    SELECT REGEXP_REPLACE(workspace_display_name, '[^a-zA-Z0-9_]', '_')
+      INTO l_workspace_label
+      FROM apex_applications
+     WHERE UPPER(workspace) = UPPER(l_workspace_name)
+       AND ROWNUM = 1;
+
+    -- Loop through each application in the workspace
+    FOR app_rec IN (
+        SELECT application_id
+             , application_name
+          FROM apex_applications
+         WHERE UPPER(workspace) = UPPER(l_workspace_name)
+    ) LOOP
+        -- Export the app files
+        l_export_files := apex_export.get_application(p_application_id => app_rec.application_id);
+
+        -- Loop through files and add to ZIP, under folder hierarchy:
+        -- workspace_label/apps/app_<application_id>/filename.sql
+        FOR i IN 1 .. l_export_files.COUNT LOOP
+            l_temp_blob := apex_util.clob_to_blob(l_export_files(i).contents);
+
+            apex_zip.add_file(
+                p_zipped_blob => l_zip_blob,
+                p_file_name   => l_workspace_label
+                               || '/apps/app_'
+                               || app_rec.application_id
+                               || '/'
+                               || l_export_files(i).name,
+                p_content     => l_temp_blob
+            );
+        END LOOP;
+    END LOOP;
+
+    -- Finalize ZIP
+    apex_zip.finish(p_zipped_blob => l_zip_blob);
+
+    -- Compose the ZIP filename with timestamp
+    l_final_zip_name := l_workspace_label || '_backup_' || l_timestamp_str || '.zip';
+
+    -- Send ZIP to browser for download
+    apex_http.download(
+        p_blob         => l_zip_blob,
+        p_content_type => 'application/zip',
+        p_filename     => l_final_zip_name
+    );
+
+    -- Clean up temporary blob
+    dbms_lob.freetemporary(l_zip_blob);
+END;
